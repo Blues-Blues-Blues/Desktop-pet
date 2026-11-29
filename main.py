@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from pet_art import Frame, SIZE, get_frame
 from pet_core import PetController, PetMode, PetState, Point, Rect
+from windows_adapter import WindowAdapter
 
 
 def _work_area() -> Rect:
@@ -36,6 +37,10 @@ class PetWindow(QWidget):
         self.frame: Frame = get_frame(PetState.IDLE, 0)
         self._quitting = False
         self.controller.initialize_pet(_work_area())
+        self.windows = WindowAdapter(int(self.winId()), self.controller.work_area)
+        self._candidate_windows = []
+        self._next_candidate_ms = 0.0
+        self._next_support_ms = 0.0
         QGuiApplication.primaryScreen().availableGeometryChanged.connect(self._work_area_changed)
 
         self.timer = QTimer(self)
@@ -45,17 +50,28 @@ class PetWindow(QWidget):
         self.timer.start()
 
     def _work_area_changed(self, _area: QRect) -> None:
-        self.controller.work_area = _work_area()
-        self.controller.anchor = self.controller._clamp(self.controller.anchor)
-        if self.controller.state == PetState.WALKING:
-            self.controller.set_state(PetState.IDLE)
-        if self.controller.state != PetState.DRAGGING and self.controller.anchor.y >= self.controller.work_area.bottom:
-            self.controller.anchor = Point(self.controller.anchor.x, self.controller.work_area.bottom)
+        area = _work_area()
+        self.windows.work_area = area
+        self.controller.set_work_area(area)
+        self._next_support_ms = 0
+        self._next_candidate_ms = 0
         self._render()
 
     def _tick(self) -> None:
+        now = monotonic() * 1000
+        if self.controller.window_support is not None and now >= self._next_support_ms:
+            support = self.controller.window_support
+            self.controller.update_window_support(self.windows.read_window(support.window_id))
+            self._next_support_ms = now + self.controller.config.support_refresh_ms
+        if self.controller.state == PetState.FALLING and self.controller.fall_can_land_on_window:
+            if now >= self._next_candidate_ms:
+                self._candidate_windows = self.windows.list_candidate_windows(self.controller.work_area)
+                self._next_candidate_ms = now + self.controller.config.candidate_refresh_ms
+        else:
+            self._candidate_windows = []
         cursor = QCursor.pos()
-        self.controller.tick(monotonic() * 1000, Point(cursor.x(), cursor.y()))
+        self.controller.tick(now, Point(cursor.x(), cursor.y()), self._candidate_windows,
+                             self.windows.read_window)
         self._render()
 
     def _render(self) -> None:
@@ -109,6 +125,9 @@ class PetWindow(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self.controller.press is not None:
             point = self._point(event)
             self.controller.on_pointer_up(self.POINTER_ID, point, self.hit_test(point))
+            if self.controller.state == PetState.FALLING and self.controller.fall_can_land_on_window:
+                self._candidate_windows = self.windows.list_candidate_windows(self.controller.work_area)
+                self._next_candidate_ms = monotonic() * 1000 + self.controller.config.candidate_refresh_ms
             self.releaseMouse()
             self._render()
             event.accept()
@@ -127,6 +146,8 @@ class PetWindow(QWidget):
             self.controller.cancel_pointer(self.POINTER_ID)
             self.releaseMouse()
         self.controller.set_visible(visible, _work_area())
+        self.windows.work_area = self.controller.work_area
+        self._candidate_windows = []
         if visible:
             self._render()
             self.show()
