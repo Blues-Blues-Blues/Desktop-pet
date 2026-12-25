@@ -39,6 +39,10 @@ class WindowSnapshot:
     window_id: WindowId
     bounds: Rect
     z_order: int
+    blockers: tuple[Rect,...] = ()
+
+    def exposed(self,x):
+        return not any(r.left<=x<r.right and r.top<=self.bounds.top<r.bottom for r in self.blockers)
 
 
 @dataclass
@@ -382,7 +386,7 @@ class PetController:
         eligible = []
         for window in windows:
             interval = self._ledge_interval(window.bounds)
-            if interval and interval[0] <= x <= interval[1] and previous_y <= window.bounds.top <= next_y:
+            if interval and window.exposed(x) and interval[0] <= x <= interval[1] and previous_y <= window.bounds.top <= next_y:
                 eligible.append(window)
         return min(eligible, key=lambda w: (w.bounds.top, w.z_order), default=None)
 
@@ -436,6 +440,8 @@ class PetController:
             return
         interval = (self._ledge_interval(window.bounds) if window is not None and
                     window.window_id == support.window_id else None)
+        if interval and not window.exposed(min(max(window.bounds.left+support.offset_x,interval[0]),interval[1])):
+            interval=None
         if interval is None:
             self.clear_balance()
             self.abort_touch()
@@ -657,7 +663,7 @@ class PetController:
             confirmed = validate_window(target.window_id) if validate_window else target
             interval = (self._ledge_interval(confirmed.bounds) if confirmed is not None and
                         confirmed.window_id == target.window_id else None)
-            if interval and interval[0] <= self.anchor.x <= interval[1] and self.anchor.y <= confirmed.bounds.top <= y:
+            if interval and confirmed.exposed(self.anchor.x) and interval[0] <= self.anchor.x <= interval[1] and self.anchor.y <= confirmed.bounds.top <= y:
                 self.anchor = Point(self.anchor.x, confirmed.bounds.top)
                 self.window_support = WindowSupport(confirmed.window_id,
                                                     self.anchor.x - confirmed.bounds.left,

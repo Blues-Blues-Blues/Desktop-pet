@@ -30,6 +30,7 @@ class Frame:
     head_split_y: float
     silhouette: QImage | None = None
     zones: touch_art.Zones | None = None
+    hit_image: QImage | None = None
 
 
 def _ellipse(p: QPainter, color: str, x: float, y: float, w: float, h: float) -> None:
@@ -198,13 +199,14 @@ def get_frame(state: PetState, elapsed_ms: float, facing: int = 1,
               reaction_region: HitRegion | None = None, balancing: bool = False,
               outfit: str = "none", reaction_from_sitting: bool = False,
               celebration_ms: float | None = None, break_action=None, progress=0.0,
-              work=None, greeting=0, spark=False, character="comet", touch_pose=None) -> Frame:
+              work=None, greeting=0, spark=False, character="comet", touch_pose=None, dpr=1.0) -> Frame:
     progress = min(1, max(0, progress))
     amount = min(1, progress / .3, (1 - progress) / .3)
     amount = amount * amount * (3 - 2 * amount)
     stretch = amount if break_action == "stretch" else 0
     yawn = amount if break_action == "yawn" else 0
-    scale = size_percent / 100
+    logical = size_percent / 100
+    scale = logical * dpr
     image = QImage(round(SIZE[0] * scale), round(SIZE[1] * scale),
                    QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(Qt.GlobalColor.transparent)
@@ -362,8 +364,14 @@ def get_frame(state: PetState, elapsed_ms: float, facing: int = 1,
         image = image.flipped(Qt.Orientation.Horizontal)
         if silhouette is not None:
             silhouette=silhouette.flipped(Qt.Orientation.Horizontal)
-    anchor = QPoint(round(ANCHOR.x() * scale), round(ANCHOR.y() * scale))
+    anchor = QPoint(round(ANCHOR.x() * logical), round(ANCHOR.y() * logical))
+    hit_image=silhouette or image
+    if dpr!=1:
+        hit_image=hit_image.scaled(round(SIZE[0]*logical),round(SIZE[1]*logical),
+                                   Qt.AspectRatioMode.IgnoreAspectRatio,Qt.TransformationMode.SmoothTransformation)
+        image.setDevicePixelRatio(dpr)
+        if silhouette is not None: silhouette.setDevicePixelRatio(dpr)
     duration = 1600 if state == PetState.IDLE else (400 if reacting else (200 if landing else 0))
-    return Frame(image, anchor, duration, round(collar_y * scale), silhouette,
-                 touch_art.Zones(character,facing,scale,collar_y,outfit,pose,
-                                 not work and not (touch_pose and touch_pose.tuck>.35)))
+    return Frame(image, anchor, duration, round(collar_y * logical), silhouette,
+                 touch_art.Zones(character,facing,logical,collar_y,outfit,pose,
+                                 not work and not (touch_pose and touch_pose.tuck>.35)),hit_image)

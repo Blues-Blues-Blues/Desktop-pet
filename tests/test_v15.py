@@ -91,6 +91,8 @@ class BreakTests(unittest.TestCase):
         for case in ("hide", "full", "game"):
             w = self.make_window()
             p = w.controller
+            from dataclasses import replace
+            w.services.caps=replace(w.services.caps,fullscreen=True)
             with patch.object(w.windows, "read_foreground_window") as read:
                 screen = w._screen_info()
                 read.return_value = ForegroundWindowSnapshot(WindowId(1, 2), screen.geometry)

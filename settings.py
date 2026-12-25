@@ -52,6 +52,9 @@ class PetSettings:
 
 
 def settings_path() -> Path:
+    import sys
+    if sys.platform=="darwin":
+        return Path.home()/"Library/Application Support/LittleComet/settings.json"
     base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
     return base / "LittleComet" / "settings.json"
 

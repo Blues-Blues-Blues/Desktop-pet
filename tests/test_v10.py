@@ -92,12 +92,13 @@ class VersionOneTests(unittest.TestCase):
             self.assertEqual(list(Path(folder).glob("*.tmp")), [])
 
     def test_secondary_physical_to_logical_mapping_and_hidden_fallback(self):
-        from windows_adapter import RECT, WindowAdapter
         secondary = ScreenInfo("secondary", False, Rect(2000, 0, 3000, 700),
                                Point(2000, 0), Point(2000, 0), 1.5)
-        adapter = WindowAdapter(0, secondary.work_area, secondary)
-        converted = adapter._logical_bounds(RECT(2150, 150, 2450, 450))
-        self.assertEqual(converted, Rect(2100, 100, 2300, 300))
+        if __import__("sys").platform=="win32":
+            from windows_adapter import RECT, WindowAdapter
+            adapter = WindowAdapter(0, secondary.work_area, secondary)
+            converted = adapter._logical_bounds(RECT(2150, 150, 2450, 450))
+            self.assertEqual(converted, Rect(2100, 100, 2300, 300))
         main = screen("main", 0, 800, True)
         pet = PetController()
         pet.initialize_pet(secondary.work_area)

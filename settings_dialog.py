@@ -50,6 +50,14 @@ class Panel(QDialog):
         check(2,'鼠标同步 · 仅本次',lambda on:w.toggle_source(2,on))
         check('coarse_paws','仅左右爪',lambda on:w.toggle_source(0,on))
         combo('sleep_after_s','空闲后睡眠',{120:'2 分钟',300:'5 分钟',600:'10 分钟',0:'关闭'},lambda v:self.pref(sleep_after_s=v))
+        for k in (2,6):
+            self.controls[k].setEnabled(k in w.supported)
+        self.controls["coarse_paws"].setEnabled(6 in w.supported)
+        self.controls["sleep_after_s"].setEnabled(bool(w.supported))
+        if not w.supported:
+            form.addRow("此版本暂不支持键鼠同步")
+        if not w.services.caps.ledge:
+            form.addRow("目前只能停在桌面底边，可从菜单栏手动隐藏")
         form=page('常规')
         check('low_power','低功耗模式',lambda on:self.pref(low_power=on))
         check('click_through','完全点击穿透 · 仅本次',w.set_click_through)

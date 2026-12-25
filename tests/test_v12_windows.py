@@ -21,7 +21,8 @@ class WindowIntegrationTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.window = PetWindow(PetController(), PetSettings())
+        from platform_adapters.base import Services,Capabilities,DesktopOnly,NoInput
+        self.window = PetWindow(PetController(), PetSettings(), Services(Capabilities(True,True),None,DesktopOnly,NoInput,lambda w,on:True))
         self.window.timer.stop()
         self.window.fullscreen_timer.stop()
 

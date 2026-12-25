@@ -45,6 +45,9 @@ class InputMonitor(QWidget):
             if usage==6:
                 self.tokens.clear()
 
+    def reset_pressed(self):
+        self.tokens.clear()
+
     def shutdown(self):
         for u in list(self.active):
             self.switch(u,False)

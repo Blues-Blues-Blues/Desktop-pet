@@ -5,7 +5,7 @@ from time import monotonic
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtGui import QCursor,QImage,QPainter
 from PySide6.QtWidgets import QMenu,QMessageBox,QSystemTrayIcon
-from input_monitor import InputMonitor
+from platform_adapters import configure_window
 from pet_core import PetState,Point
 from settings import CHARACTERS
 import character_assets as assets
@@ -22,7 +22,7 @@ class Companion:
         self.work=WorkController()
         self.work.daily=self.level>=20
         self.work.coarse=self.settings.coarse_paws
-        self.monitor=InputMonitor(self)
+        self.monitor=self.services.monitor(self)
         self.requested=set()
         self.suspended=set()
         self.equipment=None
@@ -31,7 +31,7 @@ class Companion:
         self.click_through=False
         self.error=''
         self.frame_pending=False
-        self.work_menu=QMenu('工作模式')
+        self.work_menu=QMenu('工作模式',self)
         self.status=self.work_menu.addAction('同步已关闭')
         self.status.setEnabled(False)
         self.checks={}
@@ -42,8 +42,20 @@ class Companion:
             a.setCheckable(True)
             a.triggered.connect(lambda on,k=code:self.toggle_source(k,on))
             self.checks[code]=a
+        caps=self.services.caps
+        self.supported={k for k,ok in [(6,caps.keyboard),(2,caps.mouse)] if ok}
+        for k,a in self.checks.items():
+            a.setEnabled((k or 6) in self.supported)
         self.work_menu.addAction('停止工作').triggered.connect(self.stop_work)
-        self.shift_menu=QMenu('换班')
+        self.details={}
+        if hasattr(self.monitor,"authorized"):
+            from platform_adapters.macos.permission import recheck
+            for k in (6,2):
+                item=self.work_menu.addAction("")
+                item.setEnabled(False)
+                self.details[k]=item
+            self.work_menu.addAction("重新检查权限").triggered.connect(lambda:recheck(self))
+        self.shift_menu=QMenu('换班',self)
         self.shift_menu.aboutToShow.connect(self.refresh_shift)
         self.setWindowOpacity(self.settings.opacity_percent/100)
 
@@ -57,24 +69,30 @@ class Companion:
             menu.addAction('恢复互动').triggered.connect(lambda:self.set_click_through(False))
 
     def open_panel(self):
+        if self.details: self.monitor.clear()
         from settings_dialog import Panel
         if self.panel is None:
             self.panel=Panel(self)
+            configure_window(self.panel,"dialog",self.services)
         self.panel.sync()
         self.panel.showNormal()
         self.panel.raise_()
         self.panel.activateWindow()
 
     def toggle_source(self,k,on):
+        if (k or 6) not in self.supported: return
         if k==0:
-            self.monitor.tokens.clear()
+            self.monitor.reset_pressed()
             self.work.reset_keys()
             self.work.coarse=on
             self._persist(replace(self.settings,coarse_paws=on))
         else:
             self.error=''
             self.suspended.discard(k)
-            if on and not self.warned:
+            if on and self.details:
+                from platform_adapters.macos.permission import ask
+                on=ask(self,k)
+            elif on and not self.warned:
                 on=QMessageBox.question(None,'工作同步','开启后会响应其他应用的键鼠操作，包括密码输入时的键位。不会保存输入。可选「仅左右爪」隐藏具体键位。右键托盘 → 工作模式 → 停止工作即可关闭。是否开启？')==QMessageBox.StandardButton.Yes
                 self.warned=on
             if on:
@@ -86,6 +104,11 @@ class Companion:
         self.sync_panel()
 
     def stop_work(self):
+        if self.details:
+            self.monitor.permission_epoch+=1
+            self.monitor.busy=False
+            self.monitor.status.clear()
+            self.monitor.secure=False
         self.requested.clear()
         self.suspended.clear()
         self.error=''
@@ -107,12 +130,19 @@ class Companion:
         self.check_devices(force=True)
 
     def check_devices(self,force=False):
-        if self.requested and (self.suspended or force) and self.monitor.api:
+        if self.requested and (self.suspended or force) :
             self.suspended=self.requested-self.monitor.available()
             self.sync_work_state()
 
     def lock_changed(self):
         self.clear_shift()
+        self.controller.last_tick_ms=None
+        if not self.monitor.locked:
+            self.refresh_pomodoro()
+            self._screens_changed()
+            self.check_menu()
+        else:
+            self.update_fullscreen_visibility()
         self._render()
 
     def request_frame(self):
@@ -130,18 +160,31 @@ class Companion:
     def sync_work_state(self):
         p=self.controller
         reason=''
-        if self._quitting or self.monitor.locked or not p.visible:
-            reason='已隐藏或锁屏'
+        if self._quitting:
+            reason="已停止"
+        elif self.monitor.locked:
+            reason="锁屏或休眠"
+        elif not p.visible:
+            reason="已隐藏或全屏避让"
 
         elif p.focus_active:
             reason='专注中，已暂停同步'
         elif self.shift:
             reason='正在换班'
-        elif (p.press or p.release_pose or p.balancing or p.snowball_round or p.break_action or
-              p.celebration_ms is not None or p.state in (PetState.FALLING,PetState.DRAGGING,
-              PetState.LANDING,PetState.REACTING,PetState.POUNCING)):
+        elif p.press and p.state!=PetState.DRAGGING or p.release_pose:
+            reason="正在互动"
+        elif p.state in (PetState.DRAGGING,PetState.FALLING,PetState.LANDING):
+            reason="移动中，已暂停同步"
+        elif p.balancing:
+            reason="抓稳中"
+        elif p.snowball_round:
+            reason="正在玩雪球"
+        elif (p.break_action or
+              p.celebration_ms is not None or p.state in (PetState.REACTING,PetState.POUNCING)):
             reason='动作中，已暂停同步'
-        wanted=set() if reason else self.requested-self.suspended
+        wanted=set() if reason else (self.requested & self.supported)-self.suspended
+        secure=getattr(self.monitor,"secure",False) and 6 in self.requested
+        if secure: wanted.discard(6)
         for k in (6,2):
             if (k in wanted)!=(k in self.monitor.active):
                 try:
@@ -150,6 +193,7 @@ class Companion:
                     self.requested.discard(k)
                     wanted.discard(k)
                     self.error=str(exc)+'，请重试'
+        wanted=wanted & self.monitor.active
         was=self.work.keyboard or self.work.mouse
         self.work.sources(6 in wanted,2 in wanted,clock())
         if was and not wanted and not p.window_support and p.state in (PetState.IDLE,PetState.SITTING) and not (p.press or self.shift or p.break_action or p.snowball_round or p.celebration_ms is not None):
@@ -160,7 +204,15 @@ class Companion:
             if p.state not in (PetState.SITTING,PetState.IDLE):
                 p.set_state(PetState.IDLE)
             p.look_direction=0
-        self.status.setText(self.error or ((reason or ('等待设备重新连接' if self.suspended else '同步中')) if self.requested else '同步已关闭'))
+        self.status.setText((reason if self.requested else "") or self.error or
+                            ("等待设备重新连接" if self.suspended else "同步中" if wanted else "同步已关闭"))
+        if secure and not reason: self.status.setText("安全输入，键盘同步暂停")
+        for k,item in self.details.items():
+            state=reason if k in self.requested and reason else (
+                "同步中" if k in wanted else self.monitor.status.get(k,"未开启"))
+            if secure and k==6 and not reason: state="安全输入，已暂停"
+            item.setText(("键盘 · " if k==6 else "鼠标 · ")+state)
+        if not self.supported: self.status.setText("此版本暂不支持键鼠同步")
         for k,a in self.checks.items():
             a.setChecked(k in self.requested if k else self.work.coarse)
         return bool(wanted)
@@ -210,15 +262,16 @@ class Companion:
         self.controller.ambient.clear()
         if self.monitor.active:
             from work_art import devices
-            g=self.gear=Guest()
+            g=self.gear=Guest(self.services,"paint")
             g.image=QImage(self.frame.image.size(),QImage.Format.Format_ARGB32)
+            g.image.setDevicePixelRatio(self.render_dpr())
             g.image.fill(0)
             painter=QPainter(g.image)
             scale=self.controller.size_percent/100
             painter.scale(scale,scale)
             devices(painter,self.work)
             painter.end()
-            g.clip=g.image.rect()
+            g.clip=self.rect()
             g.setGeometry(self.geometry())
             g.setWindowOpacity(self.windowOpacity())
             g.show()
@@ -276,24 +329,31 @@ class Companion:
             a.setEnabled(not self.shift)
 
     def set_click_through(self,on):
-        if on and (not self.tray or not QSystemTrayIcon.isSystemTrayAvailable()):
-            on=False
+        previous=self.click_through
+        if on and (not self.menu_ready() or not self.services.caps.through):
+            self.sync_panel()
+            if self.tray: self.tray.showMessage("无法开启穿透","请先恢复菜单栏入口")
+            return False
         if on:
             self.drop_capture()
             self.clear_shift()
             self.controller.cancel_snowball_round()
-            self.tray.showMessage('已开启完全穿透','右键托盘选择「恢复互动」即可关闭。')
+        try:
+            ok=self.services.through(self,on)
+        except Exception:
+            ok=False
+        if not ok:
+            try:
+                self.services.through(self,previous)
+            except Exception:
+                pass
+            if self.tray: self.tray.showMessage("穿透切换失败","系统窗口设置失败，请重试")
+            on=previous
         self.click_through=on
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,on)
-        if self.monitor.api:
-            import ctypes
-            hwnd=ctypes.c_void_p(int(self.winId()))
-            api=self.monitor.api
-            style=api.GetWindowLongW(hwnd,-20)
-            api.SetWindowLongW(hwnd,-20,(style|0x80020) if on else (style & ~0x20))
-        self.update_gear()
         self._render()
         self.sync_panel()
+        return ok
 
     def refresh_frame_interval(self):
         p=self.controller
@@ -320,12 +380,13 @@ class Companion:
             return
         from work_art import devices
         if self.equipment is None:
-            self.equipment=Guest()
+            self.equipment=Guest(self.services,"paint")
             self.equipment.setGeometry(self.geometry())
             self.equipment.show()
             self.raise_()
         g=self.equipment
         g.image=QImage(self.frame.image.size(),QImage.Format.Format_ARGB32)
+        g.image.setDevicePixelRatio(self.render_dpr())
         g.image.fill(0)
         painter=QPainter(g.image)
         scale=self.controller.size_percent/100
@@ -333,7 +394,7 @@ class Companion:
         devices(painter,self.work)
         painter.end()
         from PySide6.QtGui import QRegion
-        g.clip=QRegion(g.image.rect()).subtracted(self.mask())
+        g.clip=QRegion(self.rect()).subtracted(self.mask())
         g.setGeometry(self.geometry())
         g.setWindowOpacity(self.windowOpacity())
         g.update()
