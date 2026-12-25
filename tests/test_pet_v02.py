@@ -4,7 +4,7 @@ from random import Random
 from pet_core import Config, PetController, PetMode, PetState, Point, Rect
 
 
-FAST = Config(idle_before_walk_ms=(100, 100), walk_distance_px=(20, 20),
+FAST = Config(ambient_enabled=False, idle_before_walk_ms=(100, 100), walk_distance_px=(20, 20),
               walk_speed_px_per_sec=200, sit_duration_ms=(100, 100),
               stretch_duration_ms=150, nap_duration_ms=150)
 

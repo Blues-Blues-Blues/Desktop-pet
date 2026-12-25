@@ -25,3 +25,8 @@ Thumbs.db
 
 # Local secrets
 .env
+
+# Keep previous local builds out of Git
+/release/*
+!/release/LittleComet-2.3.0-Setup-x64.exe
+!/release/LittleComet-2.3.0-source.zip
