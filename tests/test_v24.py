@@ -25,6 +25,18 @@ class Platform(unittest.TestCase):
         with self.assertRaises(RuntimeError): create_services("linux")
         subprocess.run([sys.executable,"-B","-c","import main,sys;main.create_services('darwin');assert not {'input_monitor','windows_adapter'} & set(sys.modules)"],check=True)
 
+    def test_mac_duplicate_launch(self):
+        import main
+        with patch.object(main, "QApplication", return_value=self.app), \
+             patch.object(main, "create_services") as factory, \
+             patch.object(main.QMessageBox, "information") as notice, \
+             patch.object(sys, "platform", "darwin"):
+            lock = factory.return_value.instance.return_value
+            lock.already_running = True
+            self.assertEqual(main.main(), 0)
+            notice.assert_called_once()
+            lock.close.assert_called_once()
+
     def test_lock(self):
         with tempfile.TemporaryDirectory() as d:
             a=SingleInstance(Path(d))

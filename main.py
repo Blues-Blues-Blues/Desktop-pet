@@ -770,7 +770,6 @@ def main() -> int:
     try:
         assets.select(settings.character)
     except FileNotFoundError as exc:
-        from PySide6.QtWidgets import QMessageBox
         QMessageBox.critical(None,"小彗星",str(exc))
         instance.close()
         return 1

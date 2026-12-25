@@ -39,6 +39,18 @@ def fail(*args):
     traceback.print_exception(*args)
     errors.append(1)
 sys.excepthook=fail
+if sys.argv[1]=='host':
+    app=m.QApplication([])
+    A.NSApplication.sharedApplication().setActivationPolicy_(A.NSApplicationActivationPolicyRegular)
+    win=m.QWidget()
+    win.setGeometry(100,360,510,180)
+    win.show()
+    for line in sys.stdin:
+        if line.strip()=='move':win.move(win.x()+32,win.y()+15)
+        if line.strip()=='hide':win.hide()
+        wait(240)
+        print('ready')
+    sys.exit()
 def check():
     try:
         w=next(w for w in m.QApplication.topLevelWidgets() if isinstance(w,m.PetWindow))
@@ -66,6 +78,28 @@ def check():
         assert w.controller.focus_active
         w.pom_command('pause');wait(200)
         print('PROBE focus',vars(w.pomodoro))
+        assert w.pomodoro.status=='paused'
+        w.pom_command('stop')
+        child=subprocess.Popen([sys.executable,'-u',__file__,'host'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        try:
+            def send(cmd):
+                print(cmd,file=child.stdin,flush=True)
+                assert child.stdout.readline().strip()=='ready'
+                wait(350)
+            send('show')
+            print('PROBE host',bounds(child.pid))
+            rows=w.windows.list_candidate_windows(w.controller.work_area)
+            print('PROBE candidates',rows)
+            first=next(x for x in rows if x.window_id.process_id==child.pid)
+            send('move')
+            second=w.windows.read_window(first.window_id)
+            print('PROBE moved',second)
+            assert second.bounds.left-first.bounds.left==32 and second.bounds.top-first.bounds.top==15
+            send('hide')
+            assert w.windows.read_window(first.window_id) is None
+        finally:
+            child.terminate()
+            child.wait(5)
         menu['退出'].trigger()
         print('PROBE exit')
     except BaseException:
