@@ -2,7 +2,7 @@
 
 小耳朵和壶铃是两只住在电脑桌面上的猫。它们会坐在窗沿看你工作，跟着你敲键盘，也会在换班时碰一下爪子。
 
-**[Mac 测试版下载与使用](#macos-测试版)**　**[安装小彗星 · Windows x64](release/LittleComet-2.5.0-Setup-x64.exe)**　[下载 V2.5.0 源码](release/LittleComet-2.5.0-source.zip)　[查看验收记录](验收-V2.5.md)
+**[下载 Mac 测试版 · Apple 芯片](https://github.com/Blues-Blues-Blues/Desktop-pet/raw/main/release/mac-51769055599/LittleComet-2.5.0-arm64.dmg)**　[Mac 安装说明](#macos-测试版)　**[安装小彗星 · Windows x64](release/LittleComet-2.5.0-Setup-x64.exe)**　[下载 V2.5.0 源码](release/LittleComet-2.5.0-source.zip)　[查看验收记录](验收-V2.5.md)
 
 ![小耳朵和壶铃从入场、碰爪到交接就位的动作预览](pair.png)
 
@@ -12,9 +12,9 @@
 
 ### 下载与安装
 
-本文对应修复重复启动报错后的 V2.5.0 测试包（构建 51769055599）。它与初版 DMG 同名，校验值不同，请使用下方链接中的修复版。
+本文对应修复重复启动报错后的 V2.5.0 测试包（[构建 51769055599](https://github.com/Blues-Blues-Blues/Desktop-pet/actions/runs/51769055599)）。它与初版 DMG 同名，校验值不同，请使用下方链接中的修复版。
 
-1. 已收到 `LittleComet-2.5.0-arm64.dmg` 的用户直接从第 2 步开始。自行下载时，先登录 GitHub，打开 [V2.5.0 构建页面](https://github.com/Blues-Blues-Blues/Desktop-pet/actions/runs/51769055599)，在 **Artifacts** 下选择 **mac-retest**，解压下载的 ZIP。构建产物有保留期限，过期后请向提供者索取 DMG。
+1. [下载 LittleComet-2.5.0-arm64.dmg](https://github.com/Blues-Blues-Blues/Desktop-pet/raw/main/release/mac-51769055599/LittleComet-2.5.0-arm64.dmg)。如果已下载同名文件，可核对 [SHA-256 校验文件](release/mac-51769055599/LittleComet-2.5.0-arm64.dmg.sha256) 确认版本。
 2. 双击 DMG，把 **LittleComet.app** 拖到 **Applications（应用程序）** 文件夹。复制完成后，在访达侧边栏推出 LittleComet 磁盘映像。
 3. 在访达中按 **⇧⌘A** 打开「应用程序」，双击 **LittleComet**。启动后看屏幕顶部菜单栏的猫咪图标，单击即可打开菜单。若提示「小彗星已在运行」，直接使用已有图标。
 4. 如果 macOS 提示无法验证开发者，仅在确认来源可信、文件未被篡改后，前往「系统设置 → 隐私与安全性」，找到 LittleComet 对应的「仍要打开」，再确认「打开」。此测试包采用临时签名，未经 Developer ID 签名或 Apple 公证。若提示文件已损坏或将损坏电脑，请停止安装。详见 [Apple 的安全提示说明](https://support.apple.com/zh-cn/102445)。
