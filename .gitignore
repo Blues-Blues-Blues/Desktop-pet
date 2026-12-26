@@ -22,6 +22,7 @@ htmlcov/
 # OS
 .DS_Store
 Thumbs.db
+/*.lnk
 
 # Local secrets
 .env
@@ -30,3 +31,6 @@ Thumbs.db
 /release/*
 !/release/LittleComet-2.3.0-Setup-x64.exe
 !/release/LittleComet-2.3.0-source.zip
+!/release/LittleComet-2.5.0-Setup-x64.exe
+!/release/LittleComet-2.5.0-source.zip
+!/release/LittleComet-2.5.0-SHA256.txt

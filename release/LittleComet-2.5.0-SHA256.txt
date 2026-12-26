@@ -1,0 +1,2 @@
+9d95cb30834e62fcbb69ccf27fcc05e649ea062388a36b8d94c08cb262a566e1  LittleComet-2.5.0-source.zip
+88638c764c9a88d48b8aeee88a9698bd0dad326a5acfd26ac5cc91396b430cb3  LittleComet-2.5.0-Setup-x64.exe

@@ -1,3 +1,4 @@
+from platform_adapters import configure_window
 from math import sin, pi
 from PySide6.QtWidgets import QWidget
 from PySide6.QtCore import Qt
@@ -7,12 +8,14 @@ from pet_core import PetState
 from work_controller import clamp
 
 class Guest(QWidget):
-    def __init__(self):
+    def __init__(self,services,role="visitor"):
         f=Qt.WindowType
         super().__init__(None,f.Tool|f.FramelessWindowHint|f.WindowStaysOnTopHint|
                          f.WindowTransparentForInput|f.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+
+        configure_window(self,role,services)
 
     def paintEvent(self,event):
         p=QPainter(self)
@@ -43,12 +46,12 @@ def render_shift(w,now):
             work.gaze=(0,0)
         return get_frame(PetState.WALKING if cat.walk else PetState.IDLE,now-s.started_ms,
                          cat.face,size_percent=round(scale*100),outfit=s.outfit,
-                         greeting=cat.paw,spark=spark,character=cat.key,touch_pose=cat.pose,work=work)
+                         greeting=cat.paw,spark=spark,character=cat.key,touch_pose=cat.pose,work=work,dpr=w.render_dpr())
     guest=pair.guest
     if guest:
         gx,gy,ga=guest.x,guest.y,guest.alpha
         if not w.guest:
-            w.guest=Guest()
+            w.guest=Guest(w.services)
         g=w.guest
         f=frame(guest)
         g.image=f.image
@@ -57,7 +60,7 @@ def render_shift(w,now):
         area=w.controller.work_area
         from PySide6.QtCore import QRect
         g.clip=QRect(round(area.left-px),round(area.top-py),round(area.right-area.left),round(area.bottom-area.top))
-        g.setGeometry(px,py,g.image.width(),g.image.height())
+        g.setGeometry(px,py,f.hit_image.width(),f.hit_image.height())
         g.setWindowOpacity(ga*w.settings.opacity_percent/100)
         g.show()
         if pair.main.key==s.target and not getattr(g,'behind',False):

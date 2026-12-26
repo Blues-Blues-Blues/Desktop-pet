@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root))
 from PySide6.QtTest import QTest
 from PySide6.QtGui import QImage,QPainter,QColor
-from main import QApplication,PetWindow,PetController,PetSettings
+from main import VERSION,QApplication,PetWindow,PetController,PetSettings
 from unittest.mock import patch
 from pet_core import PetMode
 from time import monotonic
@@ -43,7 +43,9 @@ for low in (False,True):
                 assert not w.shift and w.effective_character==key and s.origin==w.controller.anchor
             assert save.call_count==2
             print('native OK',low,[s.devicePixelRatio() for s in app.screens()],flush=True)
-        im.save(str(root/('native-low.png' if low else 'native-normal.png')))
+        folder=root/'build'/VERSION
+        folder.mkdir(parents=True,exist_ok=True)
+        im.save(str(folder/('native-low.png' if low else 'native-normal.png')))
     finally:
         w.quit()
 

@@ -1,0 +1,9 @@
+portraits/illustrated.png
+portraits/poses.png
+portraits/accessories.png
+huling/idle.png
+huling/poses.png
+portraits/actions.png
+portraits/walk.gif
+huling/actions.png
+huling/walk.gif

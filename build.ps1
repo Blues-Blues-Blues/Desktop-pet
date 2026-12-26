@@ -11,17 +11,13 @@ if ($bits -ne '64') { throw '必须使用 Windows x64 Python 构建' }
 
 & $python character_assets.py
 if ($LASTEXITCODE) { throw '素材检查失败' }
+$assetArgs = foreach ($item in Get-Content assets.txt) {
+    '--add-data'
+    "$PSScriptRoot/assets/${item}:assets/$(Split-Path $item -Parent)"
+}
 & $python -m PyInstaller --noconfirm --clean --windowed --onedir `
     --name LittleComet --distpath build\dist --workpath build\work `
-    --add-data "$PSScriptRoot/assets/portraits/illustrated.png:assets/portraits" `
-    --add-data "$PSScriptRoot/assets/portraits/poses.png:assets/portraits" `
-    --add-data "$PSScriptRoot/assets/portraits/accessories.png:assets/portraits" `
-    --add-data "$PSScriptRoot/assets/huling/idle.png:assets/huling" `
-    --add-data "$PSScriptRoot/assets/huling/poses.png:assets/huling" `
-    --add-data "$PSScriptRoot/assets/portraits/actions.png:assets/portraits" `
-    --add-data "$PSScriptRoot/assets/portraits/walk.gif:assets/portraits" `
-    --add-data "$PSScriptRoot/assets/huling/actions.png:assets/huling" `
-    --add-data "$PSScriptRoot/assets/huling/walk.gif:assets/huling" `
+    @assetArgs `
     --specpath build main.py
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller 构建失败' }
 
@@ -36,6 +32,8 @@ if (-not $compiler) {
                 Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 }
 if (-not $compiler) { throw '未找到 Inno Setup 6 的 ISCC.exe' }
+& $python verify_build.py build/dist/LittleComet x64
+if ($LASTEXITCODE) { throw '程序架构或素材检查失败' }
 & $compiler installer.iss
 if ($LASTEXITCODE -ne 0) { throw 'Inno Setup 构建失败' }
 Write-Host 'Installer built in release'

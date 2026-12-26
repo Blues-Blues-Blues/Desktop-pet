@@ -44,6 +44,17 @@ def check(child):
         QTest.qWait(60)
         return WindowId(hwnd, pid)
 
+    def capture(name):
+        folder=Path(__file__).resolve().parents[1]/"build"/VERSION
+        folder.mkdir(parents=True,exist_ok=True)
+        # Render only test widgets, never grab the desktop.
+        if name=="menu":
+            menu.ensurePolished()
+            menu.adjustSize()
+            menu.grab().save(str(folder/"menu.png"))
+        elif w.isVisible():
+            w.grab().save(str(folder/(name+".png")))
+
     p = PetController()
     w = PetWindow(p, PetSettings())
     tray = QSystemTrayIcon(QIcon(QPixmap.fromImage(w.frame.image)))
@@ -117,6 +128,8 @@ def check(child):
         show("move")
         QTest.qWait(180)
         assert p.anchor.x > old.x and p.anchor.y > old.y and p.window_support
+        capture("ledge")
+        capture("menu")
         print("native ledge OK", old, p.anchor, flush=True)
         show("full")
         w.update_fullscreen_visibility()
@@ -132,6 +145,7 @@ def check(child):
         for _ in range(2):
             w.update_fullscreen_visibility()
         assert w.isVisible() and p.window_support, (w.isVisible(), p.state, p.window_support)
+        capture("restored")
         print("fullscreen suppression, deadline and recovery OK", flush=True)
         if hasattr(p, "break_action"):
             w.commands["start"].trigger()

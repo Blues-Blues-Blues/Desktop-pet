@@ -1,0 +1,8 @@
+low_power False extra real minutes 0
+start RSS MiB 71.75 CPU seconds 1.109 widgets/timers/taps (4, 4, 0)
+end RSS MiB 98.49 CPU seconds 2.469 widgets/timers/taps (4, 4, 0)
+after disposal 0
+low_power True extra real minutes 0
+start RSS MiB 98.61 CPU seconds 2.5 widgets/timers/taps (4, 4, 0)
+end RSS MiB 98.46 CPU seconds 3.391 widgets/timers/taps (4, 4, 0)
+after disposal 0

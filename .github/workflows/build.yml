@@ -1,0 +1,58 @@
+name: LittleComet
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Environment and tests
+        run: |
+          set -eo pipefail
+          python -m venv .venv
+          if [[ "$RUNNER_OS" == Windows ]]; then source .venv/Scripts/activate; else source .venv/bin/activate; fi
+          python -c 'import platform,sys;print(platform.platform(),platform.machine(),sys.version,platform.architecture())'
+          python -m pip install -r requirements-build.txt
+          python -m pip freeze
+          version=$(python -c 'from main import VERSION;print(VERSION)')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          QT_QPA_PLATFORM=offscreen python -B -m unittest discover -s tests -v 2>&1 | tee tests.log
+      - name: Windows x64
+        if: github.event_name != 'pull_request' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./build.ps1 2>&1 | Tee-Object build.log
+          $file="LittleComet-$env:VERSION-Setup-x64.exe"
+          "$((Get-FileHash release/$file).Hash)  $file" | Set-Content release/$file.sha256
+      - name: macOS arm64 ad hoc only
+        if: github.event_name != 'pull_request' && runner.os == 'macOS'
+        run: |
+          set -eo pipefail
+          bash build_mac.sh 2>&1 | tee build.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.os }}
+          path: "*.log"
+      - uses: actions/upload-artifact@v4
+        if: success() && github.event_name != 'pull_request'
+        with:
+          name: test-build-${{ matrix.os }}
+          if-no-files-found: error
+          path: release/LittleComet-${{ env.VERSION }}-*

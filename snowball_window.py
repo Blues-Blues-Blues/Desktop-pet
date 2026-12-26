@@ -12,10 +12,14 @@ class SnowballWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        from platform_adapters import configure_window
+        configure_window(self,"prop",owner.services)
         self.clicked = clicked
         side = round(radius * 2)
         self.setFixedSize(side, side)
-        self.image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+        dpr=owner.render_dpr()
+        self.image = QImage(round(side*dpr), round(side*dpr), QImage.Format.Format_ARGB32_Premultiplied)
+        self.image.setDevicePixelRatio(dpr)
         self.image.fill(Qt.GlobalColor.transparent)
         painter = QPainter(self.image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -26,7 +30,9 @@ class SnowballWindow(QWidget):
         painter.setBrush(QColor("#ffffff"))
         painter.drawEllipse(5, 4, side // 3, side // 3)
         painter.end()
-        self.setMask(QBitmap.fromImage(self.image.createAlphaMask()))
+        mask=self.image.scaled(side,side)
+        mask.setDevicePixelRatio(1)
+        self.setMask(QBitmap.fromImage(mask.createAlphaMask()))
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)

@@ -19,13 +19,16 @@ class Fake:
             self.active.add(u)
         else:
             self.active.discard(u)
+    def available(self): return {2,6}
+    def reset_pressed(self): self.tokens.clear()
     def shutdown(self):
         assert not self.active
 
 def window(case):
     app=QApplication.instance() or QApplication([])
     case.app=app
-    w=PetWindow(PetController(),PetSettings())
+    from platform_adapters.base import Services,Capabilities,DesktopOnly,NoInput
+    w=PetWindow(PetController(),PetSettings(),Services(Capabilities(True,True,True,True),None,DesktopOnly,NoInput,lambda w,on:True))
     w.monitor.shutdown()
     w.monitor=Fake()
     w.warned=True

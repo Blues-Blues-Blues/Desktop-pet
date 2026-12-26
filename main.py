@@ -1,13 +1,17 @@
-"""Windows Qt Widgets desktop pet. Run: python main.py"""
+"""Qt Widgets desktop pet. Run: python main.py"""
 
 from __future__ import annotations
 
 import sys
-import ctypes
-import os
+
 from dataclasses import replace
 from math import floor, hypot
 from time import monotonic
+if sys.platform=="darwin":
+    # Python monotonic on macOS uses mach_absolute_time, which pauses in sleep.
+    from time import clock_gettime,CLOCK_MONOTONIC
+    def monotonic():
+        return clock_gettime(CLOCK_MONOTONIC)
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QBitmap, QCursor, QGuiApplication, QIcon, QPainter, QPixmap
@@ -17,7 +21,8 @@ from pet_art import Frame, SIZE, get_frame
 from pet_core import HitRegion, PetController, PetMode, PetState, Point, Rect
 from screen_utils import ScreenInfo, capture_position, restore_position
 from settings import CHARACTERS, OUTFITS, PetSettings, load_settings, save_settings
-from windows_adapter import WindowAdapter
+from platform_adapters import create_services,configure_window
+from PySide6.QtWidgets import QMessageBox,QPushButton,QVBoxLayout
 from fullscreen import FullscreenVisibility, is_fullscreen_on
 from snowball_window import SnowballWindow
 from pomodoro import PomodoroTimer
@@ -27,7 +32,7 @@ import character_assets as assets
 from companion import Companion, clock, render_shift
 
 from petting import HEAD
-VERSION = "2.3.0"
+VERSION = "2.5.0"
 PHASES = {"focus": "专注", "short_break": "短休", "long_break": "长休"}
 
 
@@ -45,7 +50,10 @@ def _screens() -> list[ScreenInfo]:
     for index, screen in enumerate(QGuiApplication.screens()):
         area = screen.availableGeometry()
         geometry = screen.geometry()
-        result.append(ScreenInfo(screen.name() or f"screen-{index}", screen == primary,
+        identity=screen.name() or f"screen-{index}"
+        if sys.platform=="darwin" and sum(s.name()==screen.name() for s in QGuiApplication.screens())>1:
+            identity+=f"-{screen.serialNumber() or index}"
+        result.append(ScreenInfo(identity, screen == primary,
                                  Rect(area.x(), area.y(), area.x() + area.width(), area.y() + area.height()),
                                  Point(geometry.x(), geometry.y()),
                                  Point(geometry.x(), geometry.y()), screen.devicePixelRatio(),
@@ -54,32 +62,14 @@ def _screens() -> list[ScreenInfo]:
     return result
 
 
-class SingleInstance:
-    def __init__(self) -> None:
-        self.handle = None
-        self.already_running = False
-        if sys.platform == "win32":
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-            kernel32.CreateMutexW.restype = ctypes.c_void_p
-            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-            self.kernel32 = kernel32
-            self.handle = kernel32.CreateMutexW(None, False, "Local\\LittleComet_V1")
-            if not self.handle:
-                raise OSError(ctypes.get_last_error(), "Could not create application mutex")
-            self.already_running = ctypes.get_last_error() == 183
-
-    def close(self) -> None:
-        if self.handle:
-            self.kernel32.CloseHandle(self.handle)
-            self.handle = None
-
-
 class PetWindow(Companion, QWidget):
     POINTER_ID = 0  # Qt mouse stream (single pointer in V0.1)
 
-    def __init__(self, controller: PetController, settings: PetSettings) -> None:
+    def __init__(self, controller: PetController, settings: PetSettings, services=None) -> None:
         super().__init__()
+        self.services=services or create_services()
+        self.blocks=set()
+        self.recovery=None
         self.controller = controller
         self.settings = settings
         self.tray: QSystemTrayIcon | None = None
@@ -108,11 +98,13 @@ class PetWindow(Companion, QWidget):
         self.controller.work_area = chosen.work_area
         self.controller.anchor = position
         self.controller.set_mode(settings.mode)
-        self.windows = WindowAdapter(int(self.winId()), chosen.work_area, chosen)
+        configure_window(self,"pet",self.services)
+        self.windows = self.services.windows(int(self.winId()), chosen.work_area, chosen)
         self._candidate_windows = []
         self._next_candidate_ms = 0.0
         self._next_support_ms = 0.0
         app = QGuiApplication.instance()
+        app.primaryScreenChanged.connect(self._screens_changed)
         app.screenAdded.connect(self._screens_changed)
         app.screenRemoved.connect(self._screens_changed)
         self._connected_screens = set()
@@ -128,11 +120,15 @@ class PetWindow(Companion, QWidget):
         self.fullscreen_timer = QTimer(self)
         self.fullscreen_timer.setInterval(controller.config.fullscreen_poll_ms)
         self.fullscreen_timer.timeout.connect(self.update_fullscreen_visibility)
-        self.fullscreen_timer.start()
+        if self.services.caps.fullscreen:
+            self.fullscreen_timer.start()
+        self.guard=QTimer(self)
+        self.guard.timeout.connect(self.check_menu)
+        self.guard.start(500)
         self.pomodoro = PomodoroTimer()
         self.pomodoro.configure(settings.pomodoro)
         self.pom_dialog = None
-        self.pom_menu = QMenu("番茄钟")
+        self.pom_menu = QMenu("番茄钟",self)
         self.pom_status = self.pom_menu.addAction("")
         self.pom_status.setEnabled(False)
         self.pom_menu.addSeparator()
@@ -149,9 +145,40 @@ class PetWindow(Companion, QWidget):
         self.pom_menu.aboutToShow.connect(self.refresh_pomodoro)
         self.refresh_pomodoro()
 
+        self.disconnect_session=self.services.listen(self)
+
+    def session(self,kind,blocked):
+        (self.blocks.add if blocked else self.blocks.discard)(kind)
+        self.monitor.locked=bool(self.blocks)
+        self.lock_changed()
+
+    def menu_ready(self):
+        return bool(self.tray and self.tray.isVisible() and QSystemTrayIcon.isSystemTrayAvailable())
+
+    def check_menu(self):
+        if self._quitting: return
+        if self.details: self.monitor.check()
+        if not self.tray: return
+        if self.menu_ready():
+            if self.recovery: self.recovery.hide()
+            return
+        if self.click_through: self.set_click_through(False)
+        if self.recovery is None:
+            self.recovery=QWidget()
+            self.recovery.setWindowTitle("小彗星 · 菜单栏不可用")
+            layout=QVBoxLayout(self.recovery)
+            for label,fn in [("显示角色",lambda:self.set_visible(True)),("恢复互动",lambda:self.set_click_through(False)),
+                             ("重置位置",self.reset_position),("退出",QApplication.instance().quit)]:
+                button=QPushButton(label)
+                button.clicked.connect(fn)
+                layout.addWidget(button)
+        if not self.monitor.locked: self.recovery.show()
+
     def open_pomodoro_settings(self):
+        if self.details: self.monitor.clear()
         if self.pom_dialog is None:
             self.pom_dialog = PomodoroDialog(self.settings.pomodoro)
+            configure_window(self.pom_dialog,"dialog",self.services)
             self.pom_dialog.accepted.connect(lambda: self.apply_pomodoro_settings(self.pom_dialog.values()))
             self.pom_dialog.finished.connect(self._close_settings)
         self.pom_dialog.showNormal()
@@ -218,6 +245,7 @@ class PetWindow(Companion, QWidget):
         return event
 
     def _connect_screens(self) -> None:
+        self._connected_screens.intersection_update(QGuiApplication.screens())
         for screen in QGuiApplication.screens():
             if screen in self._connected_screens:
                 continue
@@ -236,13 +264,18 @@ class PetWindow(Companion, QWidget):
         self.windows.screen_info = info
 
     def _screens_changed(self, *_args) -> None:
+        if self._quitting: return
+        self._candidate_windows=[]
+        if hasattr(self.windows,"invalidate"):
+            self.windows.invalidate()
+            self.visibility.nonfullscreen_samples=0
+            self.visibility.unknown_since_ms=None
+        self.drop_capture()
         self.clear_shift()
         self.work.prev=None
         self._connect_screens()
-        had_press = self.controller.press is not None
-        self.controller.set_screens(_screens())
-        if had_press and self.controller.press is None:
-            self.releaseMouse()
+        screens=_screens()
+        self.controller.set_screens(screens)
         self._sync_adapter()
         self._next_support_ms = 0
         self._next_candidate_ms = 0
@@ -252,19 +285,32 @@ class PetWindow(Companion, QWidget):
     def _tick(self) -> None:
         if not self.controller.visible:
             return
-        now = monotonic() * 1000
+        now = clock()
         if self.controller.window_support is not None and now >= self._next_support_ms:
             support = self.controller.window_support
-            self.controller.update_window_support(self.windows.read_window(support.window_id),
-                                                  sampled_at_ms=now)
+            snapshot=self.windows.read_window(support.window_id)
+            if snapshot and hasattr(self.windows,"invalidate"):
+                from platform_adapters.macos.coordinates import anchor_screen
+                p=self.controller
+                target=anchor_screen(p.screens,p.active_screen_id,snapshot.bounds.left+support.offset_x,snapshot.bounds.top)
+                if target and target.screen_id!=p.active_screen_id:
+                    p.clear_balance()
+                    p.active_screen_id,p.work_area=target.screen_id,target.work_area
+                    self._sync_adapter()
+                    self.work.prev=None
+                    self.update_fullscreen_visibility()
+                    if not p.visible: return
+            self.controller.update_window_support(snapshot,sampled_at_ms=now)
             self._next_support_ms = now + self.controller.config.support_refresh_ms
-        if self.controller.state == PetState.FALLING and self.controller.fall_can_land_on_window:
+        if self.services.caps.ledge and self.controller.state == PetState.FALLING and self.controller.fall_can_land_on_window:
             if now >= self._next_candidate_ms:
                 self._candidate_windows = self.windows.list_candidate_windows(self.controller.work_area)
                 self._next_candidate_ms = now + self.controller.config.candidate_refresh_ms
         else:
             self._candidate_windows = []
         cursor = QCursor.pos()
+        if self.controller.press and self.touch_base and sys.platform=="darwin" and not QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+            self.drop_capture()
         if self.controller.press and self.touch_base:
             point=Point(cursor.x(),cursor.y())
             self.controller.advance_gesture(now,point,self.contact_zone(point))
@@ -275,7 +321,8 @@ class PetWindow(Companion, QWidget):
             self.finish_shift(self.shift.session_id,now)
         if self.sync_work_state():
             self.controller.last_tick_ms=now
-            self.work.tick(now,Point(cursor.x(),cursor.y()),self.controller.work_area,
+            area=self._screen_info().geometry if self.details else self.controller.work_area
+            self.work.tick(now,Point(cursor.x(),cursor.y()),area or self.controller.work_area,
                            self.controller.anchor,self.controller.size_percent/100)
             self.controller.ambient.update(now,False,self.work.idle_stage=="sleep")
         elif self.shift:
@@ -284,6 +331,9 @@ class PetWindow(Companion, QWidget):
             self.controller.tick(now, Point(cursor.x(), cursor.y()), self._candidate_windows,
                                  self.windows.read_window)
         self._render()
+
+    def render_dpr(self):
+        return self._screen_info().scale if sys.platform=="darwin" else 1.0
 
     def _render(self) -> None:
         self.sync_character()
@@ -302,12 +352,12 @@ class PetWindow(Companion, QWidget):
                                touch_pose=self.controller.touch_pose(clock()) or self.controller.ambient.pose(clock()),
                                balancing=self.controller.balancing,
                                outfit=self.settings.outfit, character=self.effective_character,
-                               work=self.work if working else None,
+                               work=self.work if working else None,dpr=self.render_dpr(),
                                celebration_ms=self.controller.celebration_ms,
                                break_action=self.controller.break_action,
                                progress=self.controller.break_progress,
                                reaction_from_sitting=self.controller.reaction_from_sitting)
-        dimensions = (self.frame.image.width(), self.frame.image.height())
+        dimensions = (self.frame.hit_image.width(), self.frame.hit_image.height())
         if (self.width(), self.height()) != dimensions:
             self.setFixedSize(*dimensions)
         anchor = self.frame.anchor_in_frame
@@ -318,7 +368,7 @@ class PetWindow(Companion, QWidget):
         # The one-bit silhouette is also the native window's hit region on Windows.
         # Transparent pixels are outside the window and the underlying app receives
         # the original mouse press, with no simulated forwarding.
-        mask=QBitmap.fromImage((self.frame.silhouette or self.frame.image).createAlphaMask())
+        mask=QBitmap.fromImage(self.frame.hit_image.createAlphaMask())
         self.setMask(mask)
         self.visible_bounds=self.mask().boundingRect()
         self.sync_effect()
@@ -343,7 +393,7 @@ class PetWindow(Companion, QWidget):
             self.snowball_window.show()
         action = getattr(self, "play_action", None)
         if action is not None:
-            action.setText("结束玩雪球" if game else "玩雪球")
+            action.setText("结束玩雪球" if game else "玩雪球 · 请先回到地面" if self.controller.window_support else "玩雪球")
             action.setEnabled(not self.shift and not self.click_through and (game is not None or self.controller.can_start_snowball_round()))
 
     def _click_snowball(self) -> None:
@@ -377,9 +427,9 @@ class PetWindow(Companion, QWidget):
         local_y = screen_point.y - self.y()
         x = floor(screen_point.x - self.x())
         y = floor(local_y)
-        if not (0 <= x < self.frame.image.width() and 0 <= y < self.frame.image.height()):
+        if not (0 <= x < self.frame.hit_image.width() and 0 <= y < self.frame.hit_image.height()):
             return None
-        if (self.frame.silhouette or self.frame.image).pixelColor(x, y).alpha() < 128:
+        if self.frame.hit_image.pixelColor(x, y).alpha() < 128:
             return None
         return HitRegion.HEAD if local_y < self.frame.head_split_y else HitRegion.BODY
 
@@ -389,10 +439,10 @@ class PetWindow(Companion, QWidget):
         if f.silhouette is not None and not self.monitor.active and self.controller.visible and not self._quitting:
             from PySide6.QtGui import QRegion
             if self.effect is None:
-                self.effect=Guest()
+                self.effect=Guest(self.services,"paint")
             g=self.effect
             g.image=f.image
-            g.clip=QRegion(f.image.rect()).subtracted(self.mask())
+            g.clip=QRegion(self.rect()).subtracted(self.mask())
             g.setGeometry(self.geometry())
             g.setWindowOpacity(self.windowOpacity())
             g.show()
@@ -413,7 +463,7 @@ class PetWindow(Companion, QWidget):
     def hit_zone_at(self,point):
         if not self.click_through:
             f=self.frame
-            return f.zones.at(f.silhouette or f.image,floor(point.x-self.x()),floor(point.y-self.y()))
+            return f.zones.at(f.hit_image,floor(point.x-self.x()),floor(point.y-self.y()))
 
     def contact_zone(self,point):
         f=self.touch_base
@@ -423,7 +473,7 @@ class PetWindow(Companion, QWidget):
         x=floor(point.x-round(a.x-f.anchor_in_frame.x()))
         y=floor(point.y-round(a.y-f.anchor_in_frame.y()))
         for dx,dy in ((0,0),(4,0),(-4,0),(0,4),(0,-4)):
-            zone=f.zones.at(f.silhouette or f.image,x+dx,y+dy)
+            zone=f.zones.at(f.hit_image,x+dx,y+dy)
             if zone in HEAD:
                 return zone
 
@@ -471,9 +521,9 @@ class PetWindow(Companion, QWidget):
             self._render()
             if result=='drag':
                 self.save_current_position()
-            if self.controller.visible and self.controller.state == PetState.FALLING and self.controller.fall_can_land_on_window:
+            if self.services.caps.ledge and self.controller.visible and self.controller.state == PetState.FALLING and self.controller.fall_can_land_on_window:
                 self._candidate_windows = self.windows.list_candidate_windows(self.controller.work_area)
-                self._next_candidate_ms = monotonic() * 1000 + self.controller.config.candidate_refresh_ms
+                self._next_candidate_ms = clock() + self.controller.config.candidate_refresh_ms
             self.releaseMouse()
             self._render()
             event.accept()
@@ -481,6 +531,8 @@ class PetWindow(Companion, QWidget):
             event.ignore()
 
     def event(self, event) -> bool:
+        if event.type()==QEvent.Type.DevicePixelRatioChange and hasattr(self,"pom_timer") and not self._quitting:
+            if not self.controller.press: QTimer.singleShot(0,self,self._screens_changed)
         if event.type() in (QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate):
             if hasattr(self, "controller") and self.controller.press is not None:
                 self.touch_base=None
@@ -503,6 +555,8 @@ class PetWindow(Companion, QWidget):
         self.visibility.requested_visible = visible
         if visible:
             self.update_fullscreen_visibility()
+            if self.fullscreen_suppressed and self.tray:
+                self.tray.showMessage("小彗星","退出全屏后显示")
             return
         if self.controller.press is not None:
             self.controller.cancel_pointer(self.POINTER_ID)
@@ -522,14 +576,12 @@ class PetWindow(Companion, QWidget):
         if self._quitting:
             return
         self.check_devices()
-        if self.click_through and not QSystemTrayIcon.isSystemTrayAvailable():
-            self.set_click_through(False)
-        snapshot = self.windows.read_foreground_window(self._screen_info())
+        snapshot = self.windows.read_foreground_window(self._screen_info()) if self.services.caps.fullscreen else None
         fullscreen = (is_fullscreen_on(self._screen_info(), snapshot,
                                        self.controller.config.fullscreen_edge_tolerance_px)
                       if snapshot is not None else None)
         self.visibility.sample(fullscreen, monotonic() * 1000, self.tray_menu_open)
-        if self.visibility.effective_visible:
+        if self.visibility.effective_visible and not self.monitor.locked:
             if not self.controller.visible:
                 support = self.controller.window_support
                 window = self.windows.read_window(support.window_id) if support else None
@@ -555,6 +607,12 @@ class PetWindow(Companion, QWidget):
 
     def set_tray_menu_open(self, opened: bool) -> None:
         self.tray_menu_open = opened
+        if opened:
+            if self.details: self.monitor.clear()
+            self.refresh_pomodoro()
+            self.sync_work_state()
+            self.sync_panel()
+            self._sync_snowball()
         self.visibility.nonfullscreen_samples = 0
         if not opened:
             QTimer.singleShot(0, self.update_fullscreen_visibility)
@@ -570,10 +628,11 @@ class PetWindow(Companion, QWidget):
             save_settings(settings)
         except OSError as exc:
             if self.tray is not None:
-                self.tray.showMessage("小彗星设置", f"本次改动未保存：{exc}",
+                self.tray.showMessage("小彗星设置", f"本次更改未保存：{exc}",
                                       QSystemTrayIcon.MessageIcon.Warning)
 
     def save_current_position(self) -> None:
+        if not _screens(): return
         saved = capture_position(self._screen_info(), self.controller.anchor,
                                  self.controller.sprite_bounds)
         self._persist(replace(self.settings, saved_position=saved))
@@ -626,7 +685,9 @@ class PetWindow(Companion, QWidget):
             action.setChecked(key == character)
         if self.tray:
             portrait = get_frame(PetState.IDLE, 0, character=character).image
-            self.tray.setIcon(QIcon(QPixmap.fromImage(portrait)))
+            icon=QIcon(QPixmap.fromImage(portrait))
+            icon.setIsMask(sys.platform=="darwin")
+            self.tray.setIcon(icon)
         self._render()
 
     def set_outfit(self, outfit: str) -> None:
@@ -653,7 +714,15 @@ class PetWindow(Companion, QWidget):
         self._render()
 
     def quit(self) -> None:
+        if self._quitting: return
         self._quitting = True
+        self.guard.stop()
+        if self.recovery:
+            self.recovery.close()
+            self.recovery.deleteLater()
+        self.disconnect_session()
+        self.requested.clear()
+        self.suspended.clear()
         self.drop_capture()
         self.sync_effect()
         self.clear_shift()
@@ -662,6 +731,7 @@ class PetWindow(Companion, QWidget):
         self.monitor.shutdown()
         if self.panel:
             self.panel.close()
+            self.panel.deleteLater()
         self.timer.stop()
         self.fullscreen_timer.stop()
         self.pom_timer.stop()
@@ -680,11 +750,18 @@ def main() -> int:
         from character_assets import check_frames
         app=QApplication(sys.argv)
         return check_frames()
-    instance = SingleInstance()
+    app = QApplication(sys.argv)
+    try:
+        services=create_services()
+        instance=services.instance()
+    except (RuntimeError,OSError) as exc:
+        QMessageBox.critical(None,"小彗星",f"{exc}。请检查系统与用户目录写入权限。")
+        return 1
     if instance.already_running:
         instance.close()
+        if sys.platform=="darwin":
+            QMessageBox.information(None,"小彗星","小彗星已在运行，请查看菜单栏")
         return 0
-    app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("小彗星桌宠")
     app.setApplicationVersion(VERSION)
@@ -693,15 +770,16 @@ def main() -> int:
     try:
         assets.select(settings.character)
     except FileNotFoundError as exc:
-        from PySide6.QtWidgets import QMessageBox
         QMessageBox.critical(None,"小彗星",str(exc))
         instance.close()
         return 1
-    window = PetWindow(controller, settings)
+    window = PetWindow(controller, settings,services)
 
     tray = QSystemTrayIcon()
     icon_image = get_frame(PetState.IDLE, 0, character=window.effective_character).image
-    tray.setIcon(QIcon(QPixmap.fromImage(icon_image)))
+    icon=QIcon(QPixmap.fromImage(icon_image))
+    icon.setIsMask(sys.platform=="darwin")
+    tray.setIcon(icon)
     tray.setToolTip("小彗星桌宠")
     window.tray = tray
     menu = QMenu()
@@ -772,7 +850,6 @@ def main() -> int:
     def quit_app() -> None:
         window.quit()
         tray.hide()
-        instance.close()
         app.quit()
 
     quit_action.triggered.connect(quit_app)
@@ -788,7 +865,14 @@ def main() -> int:
     if settings.character!=window.effective_character:
         window.report_missing(settings.character)
     window.set_requested_visible(True)
-    return app.exec()
+    window.check_menu()
+    app.aboutToQuit.connect(window.quit)
+    try:
+        return app.exec()
+    finally:
+        window.quit()
+        tray.hide()
+        instance.close()
 
 
 if __name__ == "__main__":
